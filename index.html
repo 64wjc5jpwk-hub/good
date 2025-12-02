@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>ARIX SIGNATURE - Interactive Tree</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050505; font-family: 'Times New Roman', serif; }
+        canvas { display: block; }
+        
+        /* UI 界面层 */
+        #ui-container {
+            position: absolute; bottom: 50px; left: 50%; transform: translateX(-50%);
+            display: flex; flex-direction: column; alignItems: center; gap: 20px;
+            z-index: 10; pointer-events: none; /* 让鼠标穿透文字 */
+        }
+        
+        h1 {
+            color: #ffd700;
+            font-size: 2rem;
+            letter-spacing: 5px;
+            text-shadow: 0 0 20px rgba(255, 215, 0, 0.4);
+            margin: 0;
+            text-transform: uppercase;
+        }
+
+        #toggle-btn {
+            pointer-events: auto; /* 按钮可以点击 */
+            background: rgba(0,0,0,0.3);
+            border: 1px solid #ffd700;
+            color: #ffd700;
+            padding: 12px 40px;
+            font-size: 14px;
+            letter-spacing: 2px;
+            cursor: pointer;
+            text-transform: uppercase;
+            transition: all 0.3s ease;
+            font-family: sans-serif;
+            backdrop-filter: blur(5px);
+        }
+
+        #toggle-btn:hover {
+            background: rgba(255, 215, 0, 0.2);
+            box-shadow: 0 0 15px rgba(255, 215, 0, 0.3);
+        }
+
+        #loading {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            color: #008a50; font-family: sans-serif; letter-spacing: 2px;
+        }
+    </style>
+</head>
+<body>
+    <div id="loading">INITIALIZING ARIX ENGINE...</div>
+
+    <div id="ui-container">
+        <h1>Arix Signature</h1>
+        <button id="toggle-btn">Disperse Elements</button>
+    </div>
+
+    <!-- 引用 Three.js 和后期处理库 -->
+    <script type="module">
+        import * as THREE from 'https://esm.sh/three@0.160.0';
+        import { OrbitControls } from 'https://esm.sh/three@0.160.0/examples/jsm/controls/OrbitControls.js';
+        import { EffectComposer } from 'https://esm.sh/three@0.160.0/examples/jsm/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'https://esm.sh/three@0.160.0/examples/jsm/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'https://esm.sh/three@0.160.0/examples/jsm/postprocessing/UnrealBloomPass.js';
+
+        // --- 配置 ---
+        const CONFIG = {
+            count: 4000,        // 针叶数量
+            ornamentCount: 200, // 金球数量
+            treeHeight: 14,
+            treeRadius: 5,
+            scatterRadius: 30,  // 炸开的范围
+            colors: {
+                emerald: 0x004b2e,
+                emeraldHigh: 0x008a50,
+                gold: 0xffd700,
+                bg: 0x050505
+            }
+        };
+
+        // 状态
+        let state = {
+            mode: 'TREE', // 'TREE' or 'SCATTERED'
+        };
+
+        let scene, camera, renderer, composer, controls;
+        let needlesMesh, ornamentsMesh;
+        const dummy = new THREE.Object3D();
+
+        // 数据存储
+        const needleData = [];   // { treePos, scatterPos, currentPos, rotation, scale }
+        const ornamentData = []; // 同上
+
+        init();
+        animate();
+
+        function init() {
+            // 1. 场景
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(CONFIG.colors.bg);
+            scene.fog = new THREE.FogExp2(CONFIG.colors.bg, 0.02);
+
+            // 2. 相机
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.set(0, 0, 35);
+
+            // 3. 渲染器
+            renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            renderer.toneMapping = THREE.ReinhardToneMapping;
+            renderer.toneMappingExposure = 1.2;
+            document.body.appendChild(renderer.domElement);
+
+            // 4. 灯光 (营造奢华感)
+            const ambient = new THREE.AmbientLight(CONFIG.colors.emerald, 0.5);
+            scene.add(ambient);
+
+            const spotGold = new THREE.SpotLight(CONFIG.colors.gold, 200);
+            spotGold.position.set(10, 20, 10);
+            spotGold.angle = 0.5;
+            spotGold.penumbra = 1;
+            scene.add(spotGold);
+
+            const pointEmerald = new THREE.PointLight(CONFIG.colors.emeraldHigh, 50, 50);
+            pointEmerald.position.set(-10, 5, -10);
+            scene.add(pointEmerald);
+
+            // 5. 创建实例网格
+            createNeedles();
+            createOrnaments();
+
+            // 6. 后期处理 (Bloom 辉光)
+            const renderScene = new RenderPass(scene, camera);
+            const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+            bloomPass.threshold = 0.2; // 只有亮的地方发光
+            bloomPass.strength = 1.2;  // 光晕强度
+            bloomPass.radius = 0.5;
+
+            composer = new EffectComposer(renderer);
+            composer.addPass(renderScene);
+            composer.addPass(bloomPass);
+
+            // 7. 控制器
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.autoRotate = true;
+            controls.autoRotateSpeed = 1.0;
+            controls.maxPolarAngle = Math.PI / 1.5;
+
+            // 8. 交互事件
+            window.addEventListener('resize', onWindowResize);
+            document.getElementById('toggle-btn').addEventListener('click', toggleMode);
+            document.getElementById('loading').style.display = 'none';
+        }
+
+        // --- 生成位置算法 ---
+        
+        // 树形态坐标
+        function getTreePos(i, total, radiusMod = 1) {
+            const y = (i / total) * CONFIG.treeHeight - CONFIG.treeHeight / 2;
+            const radius = (1 - (y + CONFIG.treeHeight / 2) / CONFIG.treeHeight) * CONFIG.treeRadius * radiusMod;
+            const angle = i * 2.5; // 黄金角螺旋
+            const x = Math.cos(angle) * radius;
+            const z = Math.sin(angle) * radius;
+            return new THREE.Vector3(x, y, z);
+        }
+
+        // 散落形态坐标 (球体分布)
+        function getScatterPos(scale = 1) {
+            const vec = new THREE.Vector3();
+            const theta = Math.random() * Math.PI * 2;
+            const phi = Math.acos(2 * Math.random() - 1);
+            const r = Math.cbrt(Math.random()) * CONFIG.scatterRadius * scale;
+            vec.x = r * Math.sin(phi) * Math.cos(theta);
+            vec.y = r * Math.sin(phi) * Math.sin(theta);
+            vec.z = r * Math.cos(phi);
+            return vec;
+        }
+
+        function createNeedles() {
+            // 细长的四面体模拟松针
+            const geo = new THREE.ConeGeometry(0.06, 0.4, 3); 
+            const mat = new THREE.MeshStandardMaterial({
+                color: CONFIG.colors.emerald,
+                emissive: CONFIG.colors.emeraldHigh,
+                emissiveIntensity: 0.2,
+                roughness: 0.4,
+                metalness: 0.3
+            });
+
+            needlesMesh = new THREE.InstancedMesh(geo, mat, CONFIG.count);
+            
+            for (let i = 0; i < CONFIG.count; i++) {
+                // 1. 计算目标位置
+                const tPos = getTreePos(i, CONFIG.count);
+                // 稍微随机化一点树形，不要太死板
+                tPos.x += (Math.random()-0.5) * 0.5;
+                tPos.z += (Math.random()-0.5) * 0.5;
+
+                const sPos = getScatterPos();
+
+                // 2. 随机旋转
+                const rot = new THREE.Euler(
+                    Math.random() * Math.PI,
+                    Math.random() * Math.PI, 
+                    Math.random() * Math.PI
+                );
+
+                // 3. 存入数据数组
+                needleData.push({
+                    treePos: tPos,
+                    scatterPos: sPos,
+                    currentPos: tPos.clone(), // 初始在树的位置
+                    velocity: new THREE.Vector3(),
+                    rot: rot,
+                    randomPhase: Math.random() * Math.PI * 2 // 用于动画的随机相位
+                });
+
+                // 4. 设置初始矩阵
+                dummy.position.copy(tPos);
+                dummy.rotation.copy(rot);
+                dummy.updateMatrix();
+                needlesMesh.setMatrixAt(i, dummy.matrix);
+            }
+            scene.add(needlesMesh);
+        }
+
+        function createOrnaments() {
+            // 金色二十面体
+            const geo = new THREE.IcosahedronGeometry(0.2, 0);
+            const mat = new THREE.MeshPhysicalMaterial({
+                color: CONFIG.colors.gold,
+                emissive: 0xffaa00,
+                emissiveIntensity: 0.4,
+                metalness: 1.0,
+                roughness: 0.1,
+                clearcoat: 1.0
+            });
+
+            ornamentsMesh = new THREE.InstancedMesh(geo, mat, CONFIG.ornamentCount);
+
+            for (let i = 0; i < CONFIG.ornamentCount; i++) {
+                // 装饰物位置：随机分布在树表面
+                const y = (Math.random() * CONFIG.treeHeight) - CONFIG.treeHeight / 2;
+                const r = (1 - (y + CONFIG.treeHeight / 2) / CONFIG.treeHeight) * CONFIG.treeRadius * 0.9;
+                const angle = Math.random() * Math.PI * 2;
+                const tPos = new THREE.Vector3(Math.cos(angle)*r, y, Math.sin(angle)*r);
+
+                const sPos = getScatterPos(1.2); // 装饰物飞得更远一点
+
+                ornamentData.push({
+                    treePos: tPos,
+                    scatterPos: sPos,
+                    currentPos: tPos.clone(),
+                    randomPhase: Math.random() * 10
+                });
+                
+                dummy.position.copy(tPos);
+                dummy.scale.setScalar(1);
+                dummy.updateMatrix();
+                ornamentsMesh.setMatrixAt(i, dummy.matrix);
+            }
+            scene.add(ornamentsMesh);
+        }
+
+        function toggleMode() {
+            const btn = document.getElementById('toggle-btn');
+            if (state.mode === 'TREE') {
+                state.mode = 'SCATTERED';
+                btn.innerText = "Assemble Tree";
+                controls.autoRotate = false; // 散开时不自动旋转
+            } else {
+                state.mode = 'TREE';
+                btn.innerText = "Disperse Elements";
+                controls.autoRotate = true; // 聚拢时自动旋转
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const time = Date.now() * 0.001;
+            const isTree = state.mode === 'TREE';
+            
+            // 1. 更新针叶 (Needles)
+            for (let i = 0; i < CONFIG.count; i++) {
+                const data = needleData[i];
+                const target = isTree ? data.treePos : data.scatterPos;
+
+                // 简单的缓动算法 (Lerp)
+                // 这种写法：位置 += (目标 - 当前) * 速度系数
+                const speed = isTree ? 0.05 : 0.03; // 聚拢快一点，散开慢一点
+                
+                data.currentPos.x += (target.x - data.currentPos.x) * speed;
+                data.currentPos.y += (target.y - data.currentPos.y) * speed;
+                data.currentPos.z += (target.z - data.currentPos.z) * speed;
+
+                // 增加一点悬浮感
+                const floatY = Math.sin(time + data.randomPhase) * 0.02;
+
+                dummy.position.set(
+                    data.currentPos.x,
+                    data.currentPos.y + floatY,
+                    data.currentPos.z
+                );
+
+                // 旋转处理
+                if (isTree) {
+                    // 树形态：大致对齐，微调
+                    dummy.rotation.set(data.rot.x * 0.1, data.rot.y + time * 0.2, data.rot.z * 0.1);
+                    dummy.scale.setScalar(1);
+                } else {
+                    // 散开形态：自由旋转
+                    dummy.rotation.set(
+                        data.rot.x + time * 0.5, 
+                        data.rot.y + time * 0.3, 
+                        data.rot.z
+                    );
+                    dummy.scale.setScalar(1.5); // 散开时变大一点，更有视觉冲击力
+                }
+
+                dummy.updateMatrix();
+                needlesMesh.setMatrixAt(i, dummy.matrix);
+            }
+            needlesMesh.instanceMatrix.needsUpdate = true;
+
+            // 2. 更新装饰物 (Ornaments)
+            for (let i = 0; i < CONFIG.ornamentCount; i++) {
+                const data = ornamentData[i];
+                const target = isTree ? data.treePos : data.scatterPos;
+                const speed = 0.04;
+
+                data.currentPos.x += (target.x - data.currentPos.x) * speed;
+                data.currentPos.y += (target.y - data.currentPos.y) * speed;
+                data.currentPos.z += (target.z - data.currentPos.z) * speed;
+
+                dummy.position.copy(data.currentPos);
+                
+                // 装饰物自转
+                dummy.rotation.set(time, time * 0.5, 0);
+                
+                // 呼吸效果
+                const scale = isTree ? 1 + Math.sin(time * 3 + data.randomPhase) * 0.2 : 0.8;
+                dummy.scale.setScalar(scale);
+
+                dummy.updateMatrix();
+                ornamentsMesh.setMatrixAt(i, dummy.matrix);
+            }
+            ornamentsMesh.instanceMatrix.needsUpdate = true;
+
+            controls.update();
+            // 使用 Post-Processing 渲染器
+            composer.render();
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        }
+    </script>
+</body>
+</html>
